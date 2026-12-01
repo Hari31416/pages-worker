@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pages-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  // Reachable only through the custom domain.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "pages.hari31416.in", "custom_domain": true }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "pages" }],
+  "observability": { "enabled": true }
+  // Secret (set with `wrangler secret put DEPLOY_TOKENS`): DEPLOY_TOKENS, comma-separated.
+}
