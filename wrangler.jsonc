@@ -1,3 +1,6 @@
+// Template. Copy to wrangler.local.jsonc (git-ignored), replace the example.com
+// hostnames with two on a domain in your Cloudflare account, and deploy with
+// `pnpm run deploy`, which reads the local copy.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pages-worker",
@@ -7,13 +10,13 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
-    { "pattern": "pages.hari31416.in", "custom_domain": true },
+    { "pattern": "pages.example.com", "custom_domain": true },
     // The page list lives on its own origin so scripts in published pages cannot read it.
-    { "pattern": "pages-admin.hari31416.in", "custom_domain": true }
+    { "pattern": "pages-admin.example.com", "custom_domain": true }
   ],
   "vars": {
-    "ADMIN_HOST": "pages-admin.hari31416.in",
-    "PAGES_ORIGIN": "https://pages.hari31416.in"
+    "ADMIN_HOST": "pages-admin.example.com",
+    "PAGES_ORIGIN": "https://pages.example.com"
   },
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "pages" }],
   "observability": { "enabled": true }

@@ -15,11 +15,10 @@ import { listPages, type Env, type PageMeta } from "./pages";
 const COOKIE = "__Host-pages-session";
 const SESSION_SECONDS = 30 * 24 * 3600;
 const MIN_TOKEN_CHARS = 16;
-const DEFAULT_PAGES_ORIGIN = "https://pages.hari31416.in";
 
 const enc = new TextEncoder();
 
-export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
+export async function admin(request: Request, env: Env, url: URL, pagesOrigin: string): Promise<Response> {
   const secret = env.ADMIN_TOKEN ?? "";
   if (secret.length < MIN_TOKEN_CHARS) return plain("admin is not configured", 503);
 
@@ -28,7 +27,7 @@ export async function admin(request: Request, env: Env, url: URL): Promise<Respo
 
   if (pathname === "/" && (method === "GET" || method === "HEAD")) {
     if (!(await hasSession(request, secret))) return html(loginPage(""), 200);
-    return html(listPage(await listPages(env), env.PAGES_ORIGIN ?? DEFAULT_PAGES_ORIGIN), 200);
+    return html(listPage(await listPages(env), pagesOrigin), 200);
   }
 
   if ((pathname === "/login" || pathname === "/logout") && method === "POST") {

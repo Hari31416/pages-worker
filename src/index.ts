@@ -66,12 +66,20 @@ async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
 
+  // Fail closed until the deployment names its own pages origin.
+  let pages: URL;
+  try {
+    pages = new URL(env.PAGES_ORIGIN ?? "");
+  } catch {
+    return withBase(text("PAGES_ORIGIN is not configured", 503));
+  }
+
   if (env.ADMIN_HOST && url.hostname === env.ADMIN_HOST) {
-    return withBase(await admin(request, env, url));
+    return withBase(await admin(request, env, url, pages.origin));
   }
   // Serve pages and the deploy API only on the public host, so no other hostname
   // routed to this Worker (such as the admin host, if ADMIN_HOST were dropped) can run page scripts.
-  if (env.PAGES_ORIGIN && url.hostname !== new URL(env.PAGES_ORIGIN).hostname) {
+  if (url.hostname !== pages.hostname) {
     return withBase(text("not found", 404));
   }
   if (path === "/_deploy" || path.startsWith("/_deploy/")) {
