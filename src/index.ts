@@ -69,6 +69,11 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (env.ADMIN_HOST && url.hostname === env.ADMIN_HOST) {
     return withBase(await admin(request, env, url));
   }
+  // Serve pages and the deploy API only on the public host, so no other hostname
+  // routed to this Worker (such as the admin host, if ADMIN_HOST were dropped) can run page scripts.
+  if (env.PAGES_ORIGIN && url.hostname !== new URL(env.PAGES_ORIGIN).hostname) {
+    return withBase(text("not found", 404));
+  }
   if (path === "/_deploy" || path.startsWith("/_deploy/")) {
     return withBase(await deploy(request, env, url));
   }

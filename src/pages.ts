@@ -24,8 +24,8 @@ export const SLUG_RE = /^[a-z0-9][a-z0-9-]{5,40}$/;
 const META_PREFIX = "_meta/";
 const TITLE_SCAN_BYTES = 32 * 1024;
 const MAX_TITLE_CHARS = 200;
-// Workers cap subrequests per invocation (50 on the free plan, R2 calls included),
-// so legacy pages without metadata are indexed a few per list view.
+// Free-plan Workers allow 50 subrequests per invocation and R2 calls count toward it.
+// A list view costs a few list calls plus 2 per backfilled page, so keep this modest.
 const MAX_BACKFILL_PER_LIST = 15;
 
 export interface PageMeta {
@@ -65,15 +65,25 @@ export async function deleteSlug(env: Env, slug: string): Promise<number> {
   return deleted;
 }
 
-/** Read `<slug>/index.html`, store its title and upload time as the page's metadata. */
-export async function recordPage(env: Env, slug: string): Promise<PageMeta | null> {
-  const obj = await env.BUCKET.get(`${slug}/index.html`, {
-    range: { offset: 0, length: TITLE_SCAN_BYTES },
-  });
-  if (!obj) return null;
-  const title = extractTitle(new TextDecoder().decode(await obj.arrayBuffer()));
-  const updated = obj.uploaded.toISOString();
-  await env.BUCKET.put(META_PREFIX + slug, "", { customMetadata: { title, updated } });
+/**
+ * Read `<slug>/index.html`, store its title and upload time as the page's metadata.
+ * A slug whose index.html is missing or unreadable (R2 rejects a range on an empty
+ * object) still gets an entry, with no title or date, so listing never retries it.
+ */
+export async function recordPage(env: Env, slug: string): Promise<PageMeta> {
+  const key = `${slug}/index.html`;
+  let title = "";
+  let updated: string | null = null;
+  try {
+    const obj = await env.BUCKET.get(key, { range: { offset: 0, length: TITLE_SCAN_BYTES } });
+    if (obj) {
+      title = extractTitle(new TextDecoder().decode(await obj.arrayBuffer()));
+      updated = obj.uploaded.toISOString();
+    }
+  } catch {
+    updated = (await env.BUCKET.head(key))?.uploaded.toISOString() ?? null;
+  }
+  await env.BUCKET.put(META_PREFIX + slug, "", { customMetadata: { title, updated: updated ?? "" } });
   return { slug, title, updated };
 }
 
@@ -88,7 +98,7 @@ export async function listPages(env: Env): Promise<PageMeta[]> {
     for (const o of page.objects) {
       const slug = o.key.slice(META_PREFIX.length);
       const m = o.customMetadata;
-      if (m?.updated) known.set(slug, { slug, title: m.title ?? "", updated: m.updated });
+      if (m) known.set(slug, { slug, title: m.title ?? "", updated: m.updated || null });
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
@@ -109,10 +119,17 @@ export async function listPages(env: Env): Promise<PageMeta[]> {
     .sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? "") || a.slug.localeCompare(b.slug));
 }
 
+/** First `<title>` in the HTML. Linear scan: a regex here backtracks badly on hostile input. */
 function extractTitle(html: string): string {
-  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  if (!m) return "";
-  return m[1]
+  const lower = html.replace(/[A-Z]+/g, (c) => c.toLowerCase()); // ASCII only, keeps indices aligned
+  let open = lower.indexOf("<title");
+  while (open !== -1 && !/[\s>]/.test(lower[open + 6] ?? "")) open = lower.indexOf("<title", open + 6);
+  if (open === -1) return "";
+  const start = lower.indexOf(">", open) + 1;
+  const end = start === 0 ? -1 : lower.indexOf("</title", start);
+  if (end === -1) return "";
+  const text = html
+    .slice(start, end)
     .replace(/&nbsp;/gi, " ")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
@@ -120,6 +137,6 @@ function extractTitle(html: string): string {
     .replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
     .replace(/&amp;/gi, "&")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, MAX_TITLE_CHARS);
+    .trim();
+  return Array.from(text).slice(0, MAX_TITLE_CHARS).join(""); // by code point, never splits a surrogate pair
 }

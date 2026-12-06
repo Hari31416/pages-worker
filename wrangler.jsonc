@@ -9,7 +9,6 @@
   "routes": [
     { "pattern": "pages.hari31416.in", "custom_domain": true },
     // The page list lives on its own origin so scripts in published pages cannot read it.
-    // One label under hari31416.in: the free Universal SSL cert does not cover pages.*.
     { "pattern": "pages-admin.hari31416.in", "custom_domain": true }
   ],
   "vars": {
