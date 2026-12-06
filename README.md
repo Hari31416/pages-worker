@@ -29,4 +29,4 @@ wrangler secret put DEPLOY_TOKENS   # comma-separated tokens, one per agent
 wrangler secret put ADMIN_TOKEN     # unlocks the page list; openssl rand -hex 32
 ```
 
-Tokens are never stored in this repo. The client script and the `static-pages` skill live in [Hari31416/mac-setup](https://github.com/Hari31416/mac-setup/tree/main/static-pages), which also has the setup guide.
+Tokens are never stored in this repo.
