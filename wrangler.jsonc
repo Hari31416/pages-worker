@@ -6,8 +6,19 @@
   // Reachable only through the custom domain.
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "pages.hari31416.in", "custom_domain": true }],
+  "routes": [
+    { "pattern": "pages.hari31416.in", "custom_domain": true },
+    // The page list lives on its own origin so scripts in published pages cannot read it.
+    // One label under hari31416.in: the free Universal SSL cert does not cover pages.*.
+    { "pattern": "pages-admin.hari31416.in", "custom_domain": true }
+  ],
+  "vars": {
+    "ADMIN_HOST": "pages-admin.hari31416.in",
+    "PAGES_ORIGIN": "https://pages.hari31416.in"
+  },
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "pages" }],
   "observability": { "enabled": true }
-  // Secret (set with `wrangler secret put DEPLOY_TOKENS`): DEPLOY_TOKENS, comma-separated.
+  // Secrets (set with `wrangler secret put <NAME>`):
+  //   DEPLOY_TOKENS  comma-separated bearer tokens, one per agent.
+  //   ADMIN_TOKEN    unlocks the page list at ADMIN_HOST; `openssl rand -hex 32`.
 }

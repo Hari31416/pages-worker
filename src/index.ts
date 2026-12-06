@@ -4,16 +4,15 @@
  *   GET|HEAD /<slug>/<path>     public, serves R2 object `<slug>/<path>`
  *   PUT      /_deploy/<slug>/<path>   upload one file        (Bearer token)
  *   DELETE   /_deploy/<slug>          delete a whole page    (Bearer token)
- *   GET      /_deploy/                list slugs             (Bearer token)
+ *   GET      /_deploy/                list pages             (Bearer token)
+ *
+ * On ADMIN_HOST (a separate origin, so page scripts cannot reach it) the worker
+ * serves only the token-locked page list; see admin.ts.
  */
 
-export interface Env {
-  BUCKET: R2Bucket;
-  /** Comma-separated bearer tokens. One per agent so each can be revoked alone. */
-  DEPLOY_TOKENS?: string;
-}
+import { admin } from "./admin";
+import { deleteSlug, listPages, recordPage, SLUG_RE, type Env } from "./pages";
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{5,40}$/;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_KEY_CHARS = 512;
 const MIN_TOKEN_CHARS = 16;
@@ -67,6 +66,9 @@ async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
 
+  if (env.ADMIN_HOST && url.hostname === env.ADMIN_HOST) {
+    return withBase(await admin(request, env, url));
+  }
   if (path === "/_deploy" || path.startsWith("/_deploy/")) {
     return withBase(await deploy(request, env, url));
   }
@@ -271,12 +273,13 @@ async function deploy(request: Request, env: Env, url: URL): Promise<Response> {
   const log = (event: string, extra: Record<string, unknown> = {}) =>
     console.log(JSON.stringify({ event, token: tokenIdx, ...extra }));
 
-  // GET /_deploy/  -> list slugs
+  // GET /_deploy/  -> list pages, newest first
   if (args.length === 0 || (args.length === 1 && args[0] === "")) {
     if (request.method !== "GET") return text("method not allowed", 405, { Allow: "GET" });
-    const slugs = await listSlugs(env);
-    if (url.searchParams.has("json")) return json({ slugs });
-    return text(slugs.join("\n"), 200);
+    const pages = await listPages(env);
+    if (url.searchParams.has("json")) return json({ slugs: pages.map((p) => p.slug), pages });
+    // slug <TAB> updated <TAB> title
+    return text(pages.map((p) => [p.slug, p.updated ?? "-", p.title].join("\t")).join("\n"), 200);
   }
 
   const slug = args[0];
@@ -319,37 +322,12 @@ async function deploy(request: Request, env: Env, url: URL): Promise<Response> {
     const ct = contentTypeFor(key, request.headers.get("Content-Type"));
     await env.BUCKET.put(key, request.body, { httpMetadata: { contentType: ct } });
     log("put", { slug, key, bytes: len });
+    // Every publish uploads index.html; refresh the page's list entry from it.
+    if (rest.length === 1 && rest[0] === "index.html") {
+      await recordPage(env, slug).catch((err) => console.error("recordPage failed", slug, err));
+    }
     return json({ ok: true, key, bytes: len, contentType: ct }, 201);
   }
 
   return text("method not allowed", 405, { Allow: "GET, PUT, DELETE" });
-}
-
-async function listSlugs(env: Env): Promise<string[]> {
-  const slugs: string[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await env.BUCKET.list({ delimiter: "/", cursor });
-    for (const p of page.delimitedPrefixes) {
-      const s = p.replace(/\/$/, "");
-      if (SLUG_RE.test(s)) slugs.push(s);
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  return slugs.sort();
-}
-
-async function deleteSlug(env: Env, slug: string): Promise<number> {
-  let deleted = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await env.BUCKET.list({ prefix: `${slug}/`, cursor, limit: 1000 });
-    const keys = page.objects.map((o) => o.key);
-    if (keys.length > 0) {
-      await env.BUCKET.delete(keys);
-      deleted += keys.length;
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  return deleted;
 }
