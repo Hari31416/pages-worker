@@ -52,31 +52,35 @@ You need a Cloudflare account with a domain on Cloudflare DNS (the free plan is 
 6. **Publish a test page.**
 
    ```sh
-   export PAGES_URL=https://pages.example.com PAGES_TOKEN=<a deploy token>
-   echo '<h1>It works</h1>' > hello.html
-   scripts/publish.sh hello.html
+   export PAGES_URL=https://pages.example.com PAGES_DEPLOY_TOKEN=<a deploy token>
+   echo '<title>Hello</title><h1>It works</h1>' > hello.html
+   skills/static-pages/deploy-page hello.html
    ```
 
    It prints the page's URL. The first request to a new custom domain can take a minute while Cloudflare issues the certificate.
 
 ## Publish pages
 
-[`scripts/publish.sh`](scripts/publish.sh) needs only bash, curl and openssl. It reads `PAGES_URL` and `PAGES_TOKEN` from the environment.
+[`deploy-page`](skills/static-pages/deploy-page) needs bash and curl, plus npm, pnpm, yarn or bun when it builds a project. It reads `PAGES_URL` and `PAGES_DEPLOY_TOKEN` from the environment or from `~/.config/pages/env`. Put it on your PATH with `ln -s "$PWD/skills/static-pages/deploy-page" ~/.local/bin/`.
 
 ```sh
-scripts/publish.sh dist/                      # a folder with index.html, e.g. a Vite build
-scripts/publish.sh report.html                # one file, served as the page's index.html
-scripts/publish.sh dist/ my-demo-page         # choose the slug instead of a random one
-scripts/publish.sh --update dist/ my-demo-page  # re-upload into an existing page
-scripts/publish.sh --list                     # slug, updated, title; newest first
-scripts/publish.sh --delete my-demo-page
+deploy-page report.html               # one file, served as the page's index.html
+deploy-page ./site                    # a folder with index.html
+deploy-page ./my-vite-app             # a project: installs, builds with base ./, publishes dist/
+deploy-page --slug my-demo ./site     # update a page, or choose the slug
+deploy-page --list                    # slug, updated, title; newest first
+deploy-page --rm my-demo
 ```
 
-Without a slug, the script uses the folder or file name plus a random suffix, such as `report-3f9a1c0e`. Hidden files are skipped. `--update` overwrites files but doesn't remove ones you deleted locally; delete the page and publish again for a clean copy.
+Without `--slug`, the page gets a random 20-character slug. Dotfiles and `node_modules` are skipped. An update overwrites files but doesn't remove ones you deleted locally; remove the page and publish again for a clean copy.
 
-For a Vite or React app, build with relative asset paths (`base: "./"` in `vite.config.ts`), since each page lives under `/<slug>/`, not at the root.
+## Use it from an AI agent
 
-To let an AI agent publish, give it a deploy token and tell it to run the script; it needs nothing else.
+[`skills/static-pages`](skills/static-pages/SKILL.md) is an agent skill. It publishes, updates and deletes pages, and when no host is configured it walks the agent through deploying the Worker and installing `deploy-page`, stopping for the steps only you can do. Install it by linking the folder into your agent's skills directory, for Claude Code:
+
+```sh
+ln -s "$PWD/skills/static-pages" ~/.claude/skills/static-pages
+```
 
 ## How it works
 

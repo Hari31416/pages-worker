@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# deploy-page: publish static pages to a Cloudflare R2-backed host.
+# Needs only bash and curl (plus npm/pnpm/yarn/bun when building a project).
+#
+#   deploy-page <file.html>            new page, random slug
+#   deploy-page <dir>                  new page from a directory (builds if package.json)
+#   deploy-page --slug <slug> <path>   update an existing page (or pick your own slug)
+#   deploy-page --rm <slug>            delete a page
+#   deploy-page --list                 list pages: slug, last update, title (newest first)
+#
+# Config: PAGES_URL (e.g. https://pages.example.com) and PAGES_DEPLOY_TOKEN,
+# from the environment or ~/.config/pages/env. Progress goes to stderr; the last
+# line of stdout is the page URL.
+set -euo pipefail
+
+SLUG_RE='^[a-z0-9][a-z0-9-]{5,40}$'
+
+log() { echo "deploy-page: $*" >&2; }
+die() { echo "deploy-page: error: $*" >&2; exit 1; }
+
+usage() {
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit "${1:-2}"
+}
+
+load_env() {
+  local f="${PAGES_ENV_FILE:-$HOME/.config/pages/env}" k v
+  [ -r "$f" ] || return 0
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    k=${k#export }
+    case $k in PAGES_URL | PAGES_DEPLOY_TOKEN) ;; *) continue ;; esac
+    v=${v%$'\r'}; v=${v#\"}; v=${v%\"}; v=${v#\'}; v=${v%\'}
+    [ -n "${!k:-}" ] || export "$k=$v"
+  done < "$f"
+}
+
+urlencode() { # percent-encode a path, keeping "/"
+  local LC_ALL=C s=$1 out='' c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [A-Za-z0-9._~/-]) out+=$c ;;
+      *) out+=$(printf '%%%02X' $(($(printf '%d' "'$c") & 255))) ;; # mask: bash sign-extends bytes >= 0x80
+    esac
+  done
+  printf '%s' "$out"
+}
+
+content_type() {
+  local ext=${1##*.}
+  ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')
+  case $ext in
+    html | htm) echo 'text/html; charset=utf-8' ;;
+    css) echo 'text/css; charset=utf-8' ;;
+    js | mjs) echo 'text/javascript; charset=utf-8' ;;
+    json | map) echo 'application/json; charset=utf-8' ;;
+    webmanifest) echo 'application/manifest+json; charset=utf-8' ;;
+    txt) echo 'text/plain; charset=utf-8' ;;
+    md) echo 'text/markdown; charset=utf-8' ;;
+    csv) echo 'text/csv; charset=utf-8' ;;
+    xml) echo 'application/xml; charset=utf-8' ;;
+    svg) echo 'image/svg+xml' ;;
+    png) echo 'image/png' ;;
+    jpg | jpeg) echo 'image/jpeg' ;;
+    gif) echo 'image/gif' ;;
+    webp) echo 'image/webp' ;;
+    avif) echo 'image/avif' ;;
+    ico) echo 'image/x-icon' ;;
+    woff) echo 'font/woff' ;;
+    woff2) echo 'font/woff2' ;;
+    ttf) echo 'font/ttf' ;;
+    otf) echo 'font/otf' ;;
+    mp4) echo 'video/mp4' ;;
+    webm) echo 'video/webm' ;;
+    mp3) echo 'audio/mpeg' ;;
+    wav) echo 'audio/wav' ;;
+    ogg) echo 'audio/ogg' ;;
+    pdf) echo 'application/pdf' ;;
+    wasm) echo 'application/wasm' ;;
+    *) echo 'application/octet-stream' ;;
+  esac
+}
+
+# request METHOD PATH [curl args...]  -> sets STATUS, body in $RESP
+request() {
+  local method=$1 path=$2
+  shift 2
+  STATUS=$(curl -sS -o "$RESP" -w '%{http_code}' --retry 2 --connect-timeout 15 \
+    -X "$method" -H "@$AUTH_FILE" "$@" "$PAGES_URL$path") ||
+    die "curl failed: $method $PAGES_URL$path"
+}
+
+require_2xx() { # what
+  case $STATUS in
+    2??) return 0 ;;
+  esac
+  echo "deploy-page: error: $1 failed with HTTP $STATUS" >&2
+  [ -s "$RESP" ] && sed 's/^/  /' "$RESP" >&2
+  case $STATUS in
+    401) echo "  hint: PAGES_DEPLOY_TOKEN is wrong or revoked" >&2 ;;
+    409) echo "  hint: that slug exists; update it with --slug <slug>" >&2 ;;
+  esac
+  exit 1
+}
+
+check_slug() { [[ $1 =~ $SLUG_RE ]] || die "invalid slug '$1' (need $SLUG_RE)"; }
+
+random_slug() { head -c 10 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+put_file() { # slug relpath file overwrite(0|1)
+  local slug=$1 rel=$2 file=$3 overwrite=$4
+  local extra=()
+  [ "$overwrite" = 1 ] && extra=(-H 'X-Allow-Overwrite: 1')
+  request PUT "/_deploy/$slug/$(urlencode "$rel")" \
+    -H "Content-Type: $(content_type "$rel")" ${extra[@]+"${extra[@]}"} -T "$file"
+  require_2xx "upload of $rel"
+  log "  $rel"
+}
+
+# --- build ---------------------------------------------------------------
+
+build_project() { # dir -> echoes output dir
+  local dir=$1 pm=npm
+  [ -f "$dir/pnpm-lock.yaml" ] && pm=pnpm
+  [ -f "$dir/yarn.lock" ] && pm=yarn
+  { [ -f "$dir/bun.lockb" ] || [ -f "$dir/bun.lock" ]; } && pm=bun
+  command -v "$pm" > /dev/null || { log "$pm not found, falling back to npm"; pm=npm; }
+  command -v "$pm" > /dev/null || die "need $pm (or npm) to build $dir"
+
+  local vite=0 script=0
+  grep -Eq '"vite"[[:space:]]*:' "$dir/package.json" && vite=1
+  grep -Eq '"build"[[:space:]]*:' "$dir/package.json" && script=1
+
+  log "installing dependencies with $pm"
+  (
+    cd "$dir"
+    case $pm in
+      npm) if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi ;;
+      *) "$pm" install ;;
+    esac
+  ) >&2 || die "dependency install failed"
+
+  if [ "$vite" = 1 ]; then log "building with $pm (vite, base ./)"; else log "building with $pm"; fi
+  (
+    cd "$dir"
+    if [ "$vite" = 1 ] && [ "$script" = 1 ]; then
+      case $pm in
+        npm) npm run build -- --base=./ ;;
+        *) "$pm" run build --base=./ ;;
+      esac
+    elif [ "$vite" = 1 ]; then
+      case $pm in
+        npm) npx vite build --base=./ ;;
+        pnpm) pnpm exec vite build --base=./ ;;
+        yarn) yarn vite build --base=./ ;;
+        bun) bunx vite build --base=./ ;;
+      esac
+    elif [ "$script" = 1 ]; then
+      "$pm" run build
+    else
+      exit 3
+    fi
+  ) >&2 || {
+    [ $? = 3 ] && return 3
+    die "build failed"
+  }
+
+  local out
+  for out in dist build out; do
+    if [ -f "$dir/$out/index.html" ]; then
+      if grep -Eq '(src|href)="/[^/"]' "$dir/$out/index.html"; then
+        log "warning: $out/index.html has root-absolute asset URLs; the page will break under /<slug>/. Set base to './'."
+      fi
+      printf '%s' "$dir/$out"
+      return 0
+    fi
+  done
+  die "build produced no dist/, build/ or out/ folder with index.html"
+}
+
+# --- commands ------------------------------------------------------------
+
+cmd_list() {
+  request GET /_deploy/
+  require_2xx "list"
+  cat "$RESP"
+}
+
+cmd_rm() {
+  check_slug "$1"
+  request DELETE "/_deploy/$1"
+  require_2xx "delete of $1"
+  echo "deleted $1"
+}
+
+cmd_publish() { # target slug(optional)
+  local target=$1 slug=${2:-} overwrite=0 root files_dir
+  [ -n "$slug" ] && overwrite=1
+  [ -n "$slug" ] || slug=$(random_slug)
+  check_slug "$slug"
+
+  if [ -f "$target" ]; then
+    case $target in
+      *.html | *.htm) ;;
+      *) die "single files must be .html (got $target)" ;;
+    esac
+    log "publishing $target as $slug"
+    put_file "$slug" index.html "$target" "$overwrite"
+  elif [ -d "$target" ]; then
+    root=$(cd "$target" && pwd)
+    if [ -f "$root/package.json" ] && [ "$NO_BUILD" = 0 ]; then
+      local rc=0
+      root=$(build_project "$root") || rc=$?
+      if [ "$rc" = 3 ]; then
+        root=$(cd "$target" && pwd)
+        log "package.json has no build script; publishing the directory as is"
+      elif [ "$rc" != 0 ]; then
+        exit "$rc"
+      fi
+    fi
+    [ -f "$root/index.html" ] || die "$root has no index.html"
+    log "publishing $root as $slug"
+    # index.html goes first: for a new slug it is the one upload without the
+    # overwrite header, so the server refuses an existing slug before any file lands.
+    put_file "$slug" index.html "$root/index.html" "$overwrite"
+    local f rel
+    while IFS= read -r -d '' f; do
+      rel=${f#./}
+      [ "$rel" = index.html ] && continue
+      put_file "$slug" "$rel" "$root/$rel" 1
+    done < <(cd "$root" && find . -type f \
+      -not -name '.DS_Store' -not -path '*/node_modules/*' \
+      -not \( -path '*/.*' -not -path './.well-known/*' \) -print0)
+  else
+    die "no such file or directory: $target"
+  fi
+  echo "$PAGES_URL/$slug/"
+}
+
+# --- main ----------------------------------------------------------------
+
+SLUG='' MODE=publish TARGET='' NO_BUILD=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h | --help) usage 0 ;;
+    --slug) [ $# -ge 2 ] || usage; SLUG=$2; shift 2 ;;
+    --rm) [ $# -ge 2 ] || usage; MODE=rm; TARGET=$2; shift 2 ;;
+    --list) MODE=list; shift ;;
+    --no-build) NO_BUILD=1; shift ;;
+    -*) echo "unknown option: $1" >&2; usage ;;
+    *) [ -z "$TARGET" ] || usage; TARGET=$1; shift ;;
+  esac
+done
+
+load_env
+[ -n "${PAGES_URL:-}" ] || die "PAGES_URL is not set (export it or put it in ~/.config/pages/env)"
+PAGES_URL=${PAGES_URL%/}
+[ -n "${PAGES_DEPLOY_TOKEN:-}" ] || die "PAGES_DEPLOY_TOKEN is not set (export it or put it in ~/.config/pages/env)"
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+RESP=$TMP/resp
+( umask 077; printf 'Authorization: Bearer %s\n' "$PAGES_DEPLOY_TOKEN" > "$TMP/auth" )
+AUTH_FILE=$TMP/auth
+
+case $MODE in
+  list) cmd_list ;;
+  rm) cmd_rm "$TARGET" ;;
+  publish) [ -n "$TARGET" ] || usage; cmd_publish "$TARGET" "$SLUG" ;;
+esac
