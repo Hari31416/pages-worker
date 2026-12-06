@@ -1,5 +1,13 @@
 # pages-worker
 
+## Why
+
+AI coding agents often answer with something to look at rather than read: a one-off HTML explainer, a chart, a small client-side React app built to show an idea. Those files usually end up in a temp folder, hard to open on another device and impossible to send to anyone.
+
+This Worker gives each one a URL. An agent uploads the build output with one command and gets back `https://pages.hari31416.in/<slug>/`, which opens on my phone or can go straight to someone else. Pages are unlisted rather than private: the random slug is the only thing keeping a page from being found, so nothing is indexed or listed publicly. Deleting a page is one command too.
+
+## How it works
+
 Cloudflare Worker serving static pages from the R2 bucket `pages` at https://pages.hari31416.in/<slug>/.
 
 | Route | Auth | Behaviour |
