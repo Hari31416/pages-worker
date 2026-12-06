@@ -1,5 +1,7 @@
 # pages-worker
 
+Overview page, served by this Worker: https://pages.hari31416.in/26d27dc79d274c0ee296/
+
 ## Why
 
 AI coding agents often answer with something to look at rather than read: a one-off HTML explainer, a chart, a small client-side React app built to show an idea. Those files usually end up in a temp folder, hard to open on another device and impossible to send to anyone.
