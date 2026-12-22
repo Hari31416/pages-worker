@@ -2,7 +2,7 @@
  * Page storage helpers shared by the deploy API and the admin list.
  *
  * Besides `<slug>/...` the bucket holds one empty object per page at `_meta/<slug>`
- * whose customMetadata carries the page title and last-update time, so listing
+ * whose customMetadata carries the page title, last-update time and tags, so listing
  * pages is a single R2 list call. `_meta/` can never collide with a slug (slugs
  * cannot start with `_`) and is never served (see SLUG_RE in serve()).
  */
@@ -28,12 +28,30 @@ const MAX_TITLE_CHARS = 200;
 // A list view costs a few list calls plus 2 per backfilled page, so keep this modest.
 const MAX_BACKFILL_PER_LIST = 15;
 
+// Commas separate tags in metadata, headers and form fields, so no tag may contain one.
+const TAG_RE = /^[a-z0-9][a-z0-9:._-]{0,39}$/;
+const MAX_TAGS = 12;
+
 export interface PageMeta {
   slug: string;
   title: string;
   /** ISO time of the last upload of index.html, or null if unknown. */
   updated: string | null;
+  /** Lowercase labels. `project:<name>` marks the project a page belongs to. */
+  tags: string[];
 }
+
+/** Parse comma-separated tags: lowercased, spaces to hyphens, deduplicated. Null if any is invalid. */
+export function parseTags(raw: string): string[] | null {
+  const tags = raw
+    .split(",")
+    .map((t) => t.trim().toLowerCase().replace(/\s*:\s*/g, ":").replace(/\s+/g, "-"))
+    .filter(Boolean);
+  const unique = [...new Set(tags)];
+  return unique.length <= MAX_TAGS && unique.every((t) => TAG_RE.test(t)) ? unique : null;
+}
+
+export const TAG_RULES = `invalid tags: use up to ${MAX_TAGS}, separated by commas, each up to 40 letters, digits or . _ - : and starting with a letter or digit`;
 
 export async function listSlugs(env: Env): Promise<string[]> {
   const slugs: string[] = [];
@@ -69,8 +87,11 @@ export async function deleteSlug(env: Env, slug: string): Promise<number> {
  * Read `<slug>/index.html`, store its title and upload time as the page's metadata.
  * A slug whose index.html is missing or unreadable (R2 rejects a range on an empty
  * object) still gets an entry, with no title or date, so listing never retries it.
+ * Without `tags`, the page keeps the ones it has.
  */
-export async function recordPage(env: Env, slug: string): Promise<PageMeta> {
+export async function recordPage(env: Env, slug: string, tags?: string[]): Promise<PageMeta> {
+  // If this read throws, the old entry stays as it is rather than losing its tags.
+  const keep = tags ?? tagsOf((await env.BUCKET.head(META_PREFIX + slug))?.customMetadata);
   const key = `${slug}/index.html`;
   let title = "";
   let updated: string | null = null;
@@ -83,8 +104,32 @@ export async function recordPage(env: Env, slug: string): Promise<PageMeta> {
   } catch {
     updated = (await env.BUCKET.head(key))?.uploaded.toISOString() ?? null;
   }
-  await env.BUCKET.put(META_PREFIX + slug, "", { customMetadata: { title, updated: updated ?? "" } });
-  return { slug, title, updated };
+  const meta = { slug, title, updated, tags: keep };
+  await putMeta(env, meta);
+  return meta;
+}
+
+/** Replace a page's tags, leaving its title and date alone. False if there is no such page. */
+export async function setTags(env: Env, slug: string, tags: string[]): Promise<boolean> {
+  const m = (await env.BUCKET.head(META_PREFIX + slug))?.customMetadata;
+  if (m) {
+    await putMeta(env, { slug, title: m.title ?? "", updated: m.updated || null, tags });
+    return true;
+  }
+  const files = await env.BUCKET.list({ prefix: `${slug}/`, limit: 1 });
+  if (files.objects.length === 0) return false;
+  await recordPage(env, slug, tags);
+  return true;
+}
+
+async function putMeta(env: Env, m: PageMeta): Promise<void> {
+  await env.BUCKET.put(META_PREFIX + m.slug, "", {
+    customMetadata: { title: m.title, updated: m.updated ?? "", tags: m.tags.join(",") },
+  });
+}
+
+function tagsOf(m: Record<string, string> | undefined): string[] {
+  return m?.tags ? m.tags.split(",") : [];
 }
 
 /** Every page, newest first. Pages with no metadata yet are indexed on the way. */
@@ -98,7 +143,7 @@ export async function listPages(env: Env): Promise<PageMeta[]> {
     for (const o of page.objects) {
       const slug = o.key.slice(META_PREFIX.length);
       const m = o.customMetadata;
-      if (m) known.set(slug, { slug, title: m.title ?? "", updated: m.updated || null });
+      if (m) known.set(slug, { slug, title: m.title ?? "", updated: m.updated || null, tags: tagsOf(m) });
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
@@ -106,7 +151,7 @@ export async function listPages(env: Env): Promise<PageMeta[]> {
   const missing = slugs.filter((s) => !known.has(s)).slice(0, MAX_BACKFILL_PER_LIST);
   const filled = await Promise.all(
     missing.map((s) =>
-      recordPage(env, s).catch((err) => {
+      recordPage(env, s, []).catch((err) => {
         console.error("backfill failed", s, err);
         return null;
       }),
@@ -115,7 +160,7 @@ export async function listPages(env: Env): Promise<PageMeta[]> {
   for (const m of filled) if (m) known.set(m.slug, m);
 
   return slugs
-    .map((slug) => known.get(slug) ?? { slug, title: "", updated: null })
+    .map((slug) => known.get(slug) ?? { slug, title: "", updated: null, tags: [] })
     .sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? "") || a.slug.localeCompare(b.slug));
 }
 

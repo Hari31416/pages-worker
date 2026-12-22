@@ -22,9 +22,11 @@ All pages share one origin, so a page keeps sensitive state out of `localStorage
 ## 2. Publish
 
 ```sh
-deploy-page page.html      # one file, published as index.html under a new random slug
-deploy-page ./site         # a directory with index.html at its root
+deploy-page --tags project:nccf,evaluation page.html   # one file, published as index.html under a new random slug
+deploy-page --tags project:nccf,evaluation ./site      # a directory with index.html at its root
 ```
+
+Tag every new page so it can be found later: `project:<name>` when it belongs to a project, plus one to three topic tags such as `architecture` or `travel`. Run `deploy-page --list` first and reuse tags from its last column where they fit. A page takes up to 12 tags of letters, digits, `.`, `_`, `-` and `:`.
 
 A directory with a `package.json` is installed and built first (`vite build --base=./` for Vite, the `build` script otherwise), and its `dist/`, `build/` or `out/` is published. `--no-build` publishes the directory as is.
 
@@ -36,11 +38,13 @@ Done when `curl -sI <url> | head -1` shows 200. Give the user the URL, which is 
 
 ```sh
 deploy-page --slug <slug> ./site   # replace an existing page; its URL stays the same
+deploy-page --slug <slug> --tags a,b   # replace the page's tags, nothing else; --tags '' clears them
 deploy-page --rm <slug>            # delete; the URL then returns 404
-deploy-page --list                 # slug, last update, title; newest first
+deploy-page --list                 # slug, last update, title, tags; newest first
+deploy-page --list --tags a,b      # only pages with all of these tags
 ```
 
-Update when the user refers to a page published earlier or names its slug, so a link they already shared keeps working. New work gets a new page. An update leaves old hashed asset files behind, which is harmless; `--rm` then `--slug` gives a clean slate.
+Update when the user refers to a page published earlier or names its slug, so a link they already shared keeps working. New work gets a new page. An update leaves old hashed asset files behind, which is harmless; `--rm` then `--slug` gives a clean slate. An update without `--tags` keeps the page's tags; `--rm` drops them.
 
 `--list` shows each page's `<title>`, so give every page a descriptive one. Use it to find an older page when the user remembers the topic but not the slug.
 
@@ -49,6 +53,7 @@ Update when the user refers to a page published earlier or names its slug, so a 
 | Message | Cause and fix |
 | --- | --- |
 | `HTTP 401` | Token wrong or revoked. Ask the user for a valid one. |
+| `HTTP 400` with `invalid tags` | Fix the tags to match the rule in the message. |
 | `HTTP 409` | Slug exists. Pass `--slug` to update it. |
 | `HTTP 413` | A file is over 25 MiB. Compress or drop it. |
 | `build failed` | Run the build by hand in the project, fix it, publish again. |

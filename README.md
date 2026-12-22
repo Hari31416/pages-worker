@@ -68,11 +68,16 @@ deploy-page report.html               # one file, served as the page's index.htm
 deploy-page ./site                    # a folder with index.html
 deploy-page ./my-vite-app             # a project: installs, builds with base ./, publishes dist/
 deploy-page --slug my-demo ./site     # update a page, or choose the slug
-deploy-page --list                    # slug, updated, title; newest first
+deploy-page --tags project:nccf,evaluation report.html   # publish with tags
+deploy-page --slug my-demo --tags a,b # replace the tags only; --tags '' clears them
+deploy-page --list                    # slug, updated, title, tags; newest first
+deploy-page --list --tags a,b         # only pages with all of these tags
 deploy-page --rm my-demo
 ```
 
 Without `--slug`, the page gets a random 20-character slug. Dotfiles and `node_modules` are skipped. An update overwrites files but doesn't remove ones you deleted locally; remove the page and publish again for a clean copy.
+
+Tags are lowercase labels, up to 12 per page. `project:<name>` marks the project a page belongs to and gets its own filter in the page list; anything else is a topic. An update without `--tags` keeps the page's tags.
 
 ## Use it from an AI agent
 
@@ -90,18 +95,20 @@ The Worker serves static pages from an R2 bucket at `PAGES_ORIGIN/<slug>/`.
 | --- | --- | --- |
 | `GET/HEAD /<slug>/<path>` | none | Serves `<slug>/<path>`; directories serve `index.html`; extensionless misses fall back to `<slug>/index.html` (SPA). |
 | `GET /` | none | 404. No listings anywhere. |
-| `PUT /_deploy/<slug>/<path>` | Bearer | Upload one file (max 25 MiB). 409 if the slug exists, unless `X-Allow-Overwrite: 1`. |
+| `PUT /_deploy/<slug>/<path>` | Bearer | Upload one file (max 25 MiB). 409 if the slug exists, unless `X-Allow-Overwrite: 1`. `X-Page-Tags: a,b` on `index.html` sets the page's tags. |
+| `PATCH /_deploy/<slug>` | Bearer | Replace the page's tags with `X-Page-Tags`; an empty value clears them. |
 | `DELETE /_deploy/<slug>` | Bearer | Delete every object under the slug. |
-| `GET /_deploy/` | Bearer | List pages, newest first: `slug<TAB>updated<TAB>title` (`?json` for JSON). |
+| `GET /_deploy/` | Bearer | List pages, newest first: `slug<TAB>updated<TAB>title<TAB>tags` (`?json` for JSON, `?tags=a,b` for pages with all of them). |
 
 Slugs match `^[a-z0-9][a-z0-9-]{5,40}$`. Every response carries `X-Robots-Tag: noindex, nofollow`. Until `PAGES_ORIGIN` is set, every request gets a 503, and requests to any other hostname get a 404.
 
 ## Page list
 
-`ADMIN_HOST` shows every page by title, slug and date, with search. It is a separate origin from the pages on purpose: all pages share one origin, and a page's script could otherwise read a list of every slug (the slugs are the only secret).
+`ADMIN_HOST` shows every page by title, slug, tags and date, 25 at a time. Search and the project, tag and date filters combine, and stay in the URL fragment across reloads. Tags can be edited in place. It is a separate origin from the pages on purpose: all pages share one origin, and a page's script could otherwise read a list of every slug (the slugs are the only secret).
 
 - Sign in with `ADMIN_TOKEN` (a secret separate from the deploy tokens, which cannot unlock it). The session is a 30-day signed `HttpOnly`, `SameSite=Strict` cookie; rotating `ADMIN_TOKEN` signs everyone out. Without a token of 16+ characters the host answers 503.
-- Titles and dates live in `_meta/<slug>` objects (empty body, `customMetadata`), written when `index.html` is uploaded and removed on delete. Pages published before this existed are indexed lazily, up to 15 per list view.
+- Titles, dates and tags live in `_meta/<slug>` objects (empty body, `customMetadata`), written when `index.html` is uploaded and removed on delete. Pages published before this existed are indexed lazily, up to 15 per list view.
+- Free-plan cost: opening the list is one Worker request and usually two R2 list calls (Class A, 1 million free a month). Filtering and paging run in the browser and cost nothing. Saving tags is one request, one R2 read and one write.
 - Every response carries a nonce-based CSP, and titles are HTML-escaped.
 
 ## Develop

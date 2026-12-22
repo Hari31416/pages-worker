@@ -5,8 +5,10 @@
 #   deploy-page <file.html>            new page, random slug
 #   deploy-page <dir>                  new page from a directory (builds if package.json)
 #   deploy-page --slug <slug> <path>   update an existing page (or pick your own slug)
+#   deploy-page --tags a,b <path>      publish with tags (replaces the page's tags)
+#   deploy-page --slug <slug> --tags a,b   change tags only; --tags '' clears them
 #   deploy-page --rm <slug>            delete a page
-#   deploy-page --list                 list pages: slug, last update, title (newest first)
+#   deploy-page --list [--tags a,b]    list pages: slug, last update, title, tags (newest first)
 #
 # Config: PAGES_URL (e.g. https://pages.example.com) and PAGES_DEPLOY_TOKEN,
 # from the environment or ~/.config/pages/env. Progress goes to stderr; the last
@@ -19,7 +21,7 @@ log() { echo "deploy-page: $*" >&2; }
 die() { echo "deploy-page: error: $*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit "${1:-2}"
 }
 
@@ -107,10 +109,15 @@ check_slug() { [[ $1 =~ $SLUG_RE ]] || die "invalid slug '$1' (need $SLUG_RE)"; 
 
 random_slug() { head -c 10 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
+tags_header() { # curl sends an empty header only when it ends in ";"
+  if [ -n "$TAGS" ]; then printf 'X-Page-Tags: %s' "$TAGS"; else printf 'X-Page-Tags;'; fi
+}
+
 put_file() { # slug relpath file overwrite(0|1)
   local slug=$1 rel=$2 file=$3 overwrite=$4
   local extra=()
   [ "$overwrite" = 1 ] && extra=(-H 'X-Allow-Overwrite: 1')
+  [ "$rel" = index.html ] && [ "$HAS_TAGS" = 1 ] && extra+=(-H "$(tags_header)")
   request PUT "/_deploy/$slug/$(urlencode "$rel")" \
     -H "Content-Type: $(content_type "$rel")" ${extra[@]+"${extra[@]}"} -T "$file"
   require_2xx "upload of $rel"
@@ -181,7 +188,7 @@ build_project() { # dir -> echoes output dir
 # --- commands ------------------------------------------------------------
 
 cmd_list() {
-  request GET /_deploy/
+  request GET "/_deploy/?tags=$(urlencode "$TAGS")"
   require_2xx "list"
   cat "$RESP"
 }
@@ -191,6 +198,13 @@ cmd_rm() {
   request DELETE "/_deploy/$1"
   require_2xx "delete of $1"
   echo "deleted $1"
+}
+
+cmd_tag() { # slug
+  check_slug "$1"
+  request PATCH "/_deploy/$1" -H "$(tags_header)"
+  require_2xx "tagging of $1"
+  echo "$PAGES_URL/$1/"
 }
 
 cmd_publish() { # target slug(optional)
@@ -239,12 +253,13 @@ cmd_publish() { # target slug(optional)
 
 # --- main ----------------------------------------------------------------
 
-SLUG='' MODE=publish TARGET='' NO_BUILD=0
+SLUG='' MODE=publish TARGET='' NO_BUILD=0 TAGS='' HAS_TAGS=0
 while [ $# -gt 0 ]; do
   case $1 in
     -h | --help) usage 0 ;;
     --slug) [ $# -ge 2 ] || usage; SLUG=$2; shift 2 ;;
     --rm) [ $# -ge 2 ] || usage; MODE=rm; TARGET=$2; shift 2 ;;
+    --tags) [ $# -ge 2 ] || usage; TAGS=$2; HAS_TAGS=1; shift 2 ;;
     --list) MODE=list; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     -*) echo "unknown option: $1" >&2; usage ;;
@@ -266,5 +281,9 @@ AUTH_FILE=$TMP/auth
 case $MODE in
   list) cmd_list ;;
   rm) cmd_rm "$TARGET" ;;
-  publish) [ -n "$TARGET" ] || usage; cmd_publish "$TARGET" "$SLUG" ;;
+  publish)
+    if [ -z "$TARGET" ] && [ -n "$SLUG" ] && [ "$HAS_TAGS" = 1 ]; then cmd_tag "$SLUG"; exit; fi
+    [ -n "$TARGET" ] || usage
+    cmd_publish "$TARGET" "$SLUG"
+    ;;
 esac

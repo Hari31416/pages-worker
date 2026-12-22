@@ -4,6 +4,7 @@
  *   GET|HEAD /<slug>/<path>     public, serves R2 object `<slug>/<path>`
  *   PUT      /_deploy/<slug>/<path>   upload one file        (Bearer token)
  *   DELETE   /_deploy/<slug>          delete a whole page    (Bearer token)
+ *   PATCH    /_deploy/<slug>          replace a page's tags  (Bearer token)
  *   GET      /_deploy/                list pages             (Bearer token)
  *
  * On ADMIN_HOST (a separate origin, so page scripts cannot reach it) the worker
@@ -11,7 +12,7 @@
  */
 
 import { admin } from "./admin";
-import { deleteSlug, listPages, recordPage, SLUG_RE, type Env } from "./pages";
+import { deleteSlug, listPages, parseTags, recordPage, setTags, SLUG_RE, TAG_RULES, type Env } from "./pages";
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_KEY_CHARS = 512;
@@ -289,15 +290,33 @@ async function deploy(request: Request, env: Env, url: URL): Promise<Response> {
   // GET /_deploy/  -> list pages, newest first
   if (args.length === 0 || (args.length === 1 && args[0] === "")) {
     if (request.method !== "GET") return text("method not allowed", 405, { Allow: "GET" });
-    const pages = await listPages(env);
+    const wanted = parseTags(url.searchParams.get("tags") ?? "");
+    if (!wanted) return text(TAG_RULES, 400);
+    const pages = (await listPages(env)).filter((p) => wanted.every((t) => p.tags.includes(t)));
     if (url.searchParams.has("json")) return json({ slugs: pages.map((p) => p.slug), pages });
-    // slug <TAB> updated <TAB> title
-    return text(pages.map((p) => [p.slug, p.updated ?? "-", p.title].join("\t")).join("\n"), 200);
+    // slug <TAB> updated <TAB> title <TAB> tags
+    return text(pages.map((p) => [p.slug, p.updated ?? "-", p.title, p.tags.join(",")].join("\t")).join("\n"), 200);
   }
 
   const slug = args[0];
   if (!SLUG_RE.test(slug)) return text("invalid slug: must match ^[a-z0-9][a-z0-9-]{5,40}$", 400);
   const rest = args.slice(1);
+
+  // X-Page-Tags: comma-separated. Absent means "leave the tags alone"; empty clears them.
+  const tagHeader = request.headers.get("X-Page-Tags");
+  const tags = tagHeader === null ? undefined : parseTags(tagHeader);
+  if (tags === null) return text(TAG_RULES, 400);
+
+  // PATCH /_deploy/<slug>
+  if (request.method === "PATCH") {
+    if (rest.length > 0 && !(rest.length === 1 && rest[0] === "")) {
+      return text("PATCH takes a slug only", 400);
+    }
+    if (!tags) return text("PATCH needs an X-Page-Tags header", 400);
+    if (!(await setTags(env, slug, tags))) return text("no such slug", 404);
+    log("tags", { slug, tags });
+    return json({ ok: true, slug, tags });
+  }
 
   // DELETE /_deploy/<slug>
   if (request.method === "DELETE") {
@@ -337,10 +356,10 @@ async function deploy(request: Request, env: Env, url: URL): Promise<Response> {
     log("put", { slug, key, bytes: len });
     // Every publish uploads index.html; refresh the page's list entry from it.
     if (rest.length === 1 && rest[0] === "index.html") {
-      await recordPage(env, slug).catch((err) => console.error("recordPage failed", slug, err));
+      await recordPage(env, slug, tags).catch((err) => console.error("recordPage failed", slug, err));
     }
     return json({ ok: true, key, bytes: len, contentType: ct }, 201);
   }
 
-  return text("method not allowed", 405, { Allow: "GET, PUT, DELETE" });
+  return text("method not allowed", 405, { Allow: "GET, PUT, PATCH, DELETE" });
 }
