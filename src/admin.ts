@@ -5,6 +5,7 @@
  *   POST /login   form field `token`; sets the session cookie
  *   POST /logout  clears it
  *   POST /tags    form fields `slug`, `tags`; replaces a page's tags (signed in)
+ *   POST /delete  form field `slug`; deletes the page and all its files (signed in)
  *
  * The list is sent whole and filtered and paged in the browser: one view costs one
  * request and a couple of R2 list calls however much the viewer filters.
@@ -14,11 +15,13 @@
  * Fails closed: without a long enough ADMIN_TOKEN every route answers 503.
  */
 
-import { listPages, parseTags, setTags, SLUG_RE, TAG_RULES, type Env, type PageMeta } from "./pages";
+import { deleteSlug, listPages, parseTags, setTags, SLUG_RE, TAG_RULES, type Env, type PageMeta } from "./pages";
 
 const COOKIE = "__Host-pages-session";
 const SESSION_SECONDS = 30 * 24 * 3600;
 const MIN_TOKEN_CHARS = 16;
+
+const POST_ROUTES = ["/login", "/logout", "/tags", "/delete"];
 
 const enc = new TextEncoder();
 
@@ -34,7 +37,7 @@ export async function admin(request: Request, env: Env, url: URL, pagesOrigin: s
     return html(listPage(await listPages(env), pagesOrigin), 200);
   }
 
-  if ((pathname === "/login" || pathname === "/logout" || pathname === "/tags") && method === "POST") {
+  if (POST_ROUTES.includes(pathname) && method === "POST") {
     // Refuse POSTs that did not come from this page. Sec-Fetch-Site is set by the browser
     // and cannot be forged by page scripts; Origin is the fallback for older clients. The
     // global `Referrer-Policy: no-referrer` makes Chrome send `Origin: null`, so Origin
@@ -58,6 +61,17 @@ export async function admin(request: Request, env: Env, url: URL, pagesOrigin: s
       if (!(await setTags(env, slug, tags))) return plain("no such page", 404);
       return Response.json({ tags }, { headers: { "Cache-Control": "no-store" } });
     }
+
+    if (pathname === "/delete") {
+      if (!(await hasSession(request, secret))) return plain("signed out; reload the page", 401);
+      const slug = (await request.formData().catch(() => null))?.get("slug");
+      if (typeof slug !== "string" || !SLUG_RE.test(slug)) return plain("bad request", 400);
+      const deleted = await deleteSlug(env, slug);
+      console.log(JSON.stringify({ event: "delete", by: "admin", slug, deleted }));
+      if (deleted === 0) return plain("no such page", 404);
+      return Response.json({ deleted }, { headers: { "Cache-Control": "no-store" } });
+    }
+
     const form = await request.formData().catch(() => null);
     const presented = form?.get("token");
     if (typeof presented !== "string" || !(await sameSecret(presented, secret))) {
@@ -71,7 +85,7 @@ export async function admin(request: Request, env: Env, url: URL, pagesOrigin: s
     });
   }
 
-  if (pathname === "/" || pathname === "/login" || pathname === "/logout" || pathname === "/tags") {
+  if (pathname === "/" || POST_ROUTES.includes(pathname)) {
     return plain("method not allowed", 405);
   }
   return plain("not found", 404);
@@ -174,7 +188,9 @@ h2{margin:1.5rem .75rem .4rem;font-size:.72rem;font-weight:600;letter-spacing:.0
 .tags{display:flex;flex-wrap:wrap;gap:.1rem .7rem;font-size:.8125rem;color:var(--muted)}
 .tags button,.edit{position:relative;z-index:1}
 .tags button:hover{color:var(--accent)}
-.tags .add{opacity:.75}
+.tags .add,.tags .del{opacity:.75}
+.tags .del:hover,.edit .del{color:#dc2626}
+.edit button:disabled{opacity:.5;cursor:default}
 .edit{display:flex;flex-wrap:wrap;gap:.4rem .8rem;align-items:center;margin-top:.3rem;font-size:.875rem}
 .edit input{flex:1 1 12rem;width:auto;padding:.35rem .6rem;border-radius:.5rem;font-size:1rem}
 .edit .err{flex-basis:100%;margin:0}
@@ -339,10 +355,11 @@ function rowOf(i){const p=i.p;let h=0;for(const c of p.s)h=(h*31+c.charCodeAt(0)
 function tagLine(i){const line=el("div","tags");
  for(const t of i.p.g)line.append(button(isProject(t)?label(t):"#"+t,"",()=>update(isProject(t)?{project:t}:{tags:[...new Set([...S.tags,t])]})));
  const e=button(i.p.g.length?"Edit tags":"Add tags","add",()=>edit(i,line));e.setAttribute("aria-label",e.textContent+" for "+(i.p.t||i.p.s));
- line.append(e);return line}
+ const x=button("Delete","del",()=>confirmDelete(i,line));x.setAttribute("aria-label","Delete "+(i.p.t||i.p.s));
+ line.append(e,x);return line}
 function edit(i,line){const f=el("form","edit"),input=el("input"),ok=el("button","","Save"),err=el("p","err");
  input.value=i.p.g.join(", ");input.placeholder="project:name, topic, topic";input.setAttribute("aria-label","Tags, comma-separated");input.setAttribute("list","known");input.autocomplete="off";err.hidden=true;err.setAttribute("role","alert");
- const close=()=>{const n=tagLine(i);f.replaceWith(n);n.lastChild.focus()};
+ const close=()=>{const n=tagLine(i);f.replaceWith(n);n.querySelector(".add").focus()};
  // A datalist completes the whole field, so each suggestion repeats the tags already typed.
  const all=counts(items,()=>true).map(e=>e[0]);
  const suggest=()=>{const done=input.value.split(",").slice(0,-1).map(t=>t.trim()).filter(Boolean),head=done.length?done.join(", ")+", ":"";
@@ -355,6 +372,20 @@ function edit(i,line){const f=el("form","edit"),input=el("input"),ok=el("button"
    i.p.g=(await r.json()).tags;close();i.row=null;render()}
   catch(x){err.textContent=x.message||"Could not save.";err.hidden=false;ok.disabled=false}});
  f.append(input,ok,button("Cancel","",close),err);line.replaceWith(f);suggest();input.focus()}
+function confirmDelete(i,line){const f=el("form","edit"),ok=el("button","del","Delete"),err=el("p","err");let busy=false;
+ err.hidden=true;err.setAttribute("role","alert");
+ const close=()=>{if(busy)return;const n=tagLine(i);f.replaceWith(n);n.querySelector(".del").focus()};
+ const no=button("Cancel","",close);
+ f.addEventListener("keydown",e=>{if(e.key==="Escape"){e.stopPropagation();close()}});
+ f.addEventListener("submit",async e=>{e.preventDefault();if(busy)return;busy=ok.disabled=no.disabled=true;err.hidden=true;
+  try{const r=await fetch("/delete",{method:"POST",body:new URLSearchParams({slug:i.p.s})});
+   // 404 means it was already deleted elsewhere, so the row goes either way.
+   if(!r.ok&&r.status!==404)throw new Error((await r.text()).trim());
+   const at=links().indexOf(i.row.querySelector("a.name"));
+   items.splice(items.indexOf(i),1);render();
+   if(at>=0){const v=links();(v[Math.min(at,v.length-1)]||q).focus()}}
+  catch(x){err.textContent=x.message||"Could not delete.";err.hidden=false;busy=ok.disabled=no.disabled=false}});
+ f.append(el("span","","Delete for good?"),ok,no,err);line.replaceWith(f);no.focus()}
 
 // ---- events
 q.addEventListener("input",()=>update({q:q.value}));

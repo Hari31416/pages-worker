@@ -46,6 +46,8 @@ deploy-page --list --tags a,b      # only pages with all of these tags
 
 Update when the user refers to a page published earlier or names its slug, so a link they already shared keeps working. New work gets a new page. An update leaves old hashed asset files behind, which is harmless; `--rm` then `--slug` gives a clean slate. An update without `--tags` keeps the page's tags; `--rm` drops them.
 
+The user can also edit tags and delete pages in the page list at the admin hostname, so a slug missing from `--list` may have been deleted there. Ask before publishing it again.
+
 `--list` shows each page's `<title>`, so give every page a descriptive one. Use it to find an older page when the user remembers the topic but not the slug.
 
 ## Failures

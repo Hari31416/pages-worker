@@ -104,11 +104,11 @@ Slugs match `^[a-z0-9][a-z0-9-]{5,40}$`. Every response carries `X-Robots-Tag: n
 
 ## Page list
 
-`ADMIN_HOST` shows every page by title, slug, tags and date, 25 at a time. Search and the project, tag and date filters combine, and stay in the URL fragment across reloads. Tags can be edited in place. It is a separate origin from the pages on purpose: all pages share one origin, and a page's script could otherwise read a list of every slug (the slugs are the only secret).
+`ADMIN_HOST` shows every page by title, slug, tags and date, 25 at a time. Search and the project, tag and date filters combine, and stay in the URL fragment across reloads. Tags can be edited in place, and a page can be deleted after a confirmation. It is a separate origin from the pages on purpose: all pages share one origin, and a page's script could otherwise read a list of every slug (the slugs are the only secret).
 
 - Sign in with `ADMIN_TOKEN` (a secret separate from the deploy tokens, which cannot unlock it). The session is a 30-day signed `HttpOnly`, `SameSite=Strict` cookie; rotating `ADMIN_TOKEN` signs everyone out. Without a token of 16+ characters the host answers 503.
 - Titles, dates and tags live in `_meta/<slug>` objects (empty body, `customMetadata`), written when `index.html` is uploaded and removed on delete. Pages published before this existed are indexed lazily, up to 15 per list view.
-- Free-plan cost: opening the list is one Worker request and usually two R2 list calls (Class A, 1 million free a month). Filtering and paging run in the browser and cost nothing. Saving tags is one request, one R2 read and one write.
+- Free-plan cost: opening the list is one Worker request and usually two R2 list calls (Class A, 1 million free a month). Filtering and paging run in the browser and cost nothing. Saving tags is one request, one R2 read and one write. Deleting a page is one request and one R2 list call per 1,000 files.
 - Every response carries a nonce-based CSP, and titles are HTML-escaped.
 
 ## Develop
