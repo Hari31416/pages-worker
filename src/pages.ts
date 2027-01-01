@@ -161,7 +161,12 @@ export async function listPages(env: Env): Promise<PageMeta[]> {
 
   return slugs
     .map((slug) => known.get(slug) ?? { slug, title: "", updated: null, tags: [] })
-    .sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? "") || a.slug.localeCompare(b.slug));
+    .sort((a, b) => compare(b.updated ?? "", a.updated ?? "") || compare(a.slug, b.slug));
+}
+
+/** Plain string order. localeCompare costs about 4 ms of CPU on its first call in an isolate, and the free plan allows 10. */
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** First `<title>` in the HTML. Linear scan: a regex here backtracks badly on hostile input. */
